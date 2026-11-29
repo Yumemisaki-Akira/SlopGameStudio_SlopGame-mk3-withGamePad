@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>2D弾幕シューティングゲーム</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #111;
+            color: #fff;
+            font-family: sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            width: 800px;
+            height: 600px;
+            box-shadow: 0 0 20px rgba(255, 255, 255, 0.2);
+        }
+        canvas {
+            background-color: #050510;
+            display: block;
+        }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            font-size: 18px;
+            font-weight: bold;
+            pointer-events: none;
+            text-shadow: 2px 2px 4px #000;
+        }
+        #gamepad-status {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            font-size: 14px;
+            color: #aaa;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px #000;
+        }
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 800px;
+            height: 600px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 48px;
+            font-weight: bold;
+            pointer-events: none;
+            white-space: pre-line;
+            text-align: center;
+        }
+        #start-prompt {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 800px;
+            height: 600px;
+            background: rgba(0,0,0,0.8);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 24px;
+            cursor: pointer;
+            z-index: 10;
+            text-align: center;
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    <div id="ui">
+        <div>体力: <span id="hp-val">15</span></div>
+        <div>ライフ: <span id="life-val">444</span></div>
+        <div>スコア: <span id="score-val">0</span></div>
+    </div>
+    <div id="gamepad-status">ゲームパッド: 未接続</div>
+    <div id="overlay"></div>
+    <div id="start-prompt">画面をクリック または ゲームパッドのAボタンで開始</div>
+</div>
+
+<audio id="bgm" src="I.mp3" loop></audio>
+
+<script>
+// --- 仕様書に基づいた状態管理と関数定義 ---
+let 体力値 = 15;
+let ライフ値 = 444;
+let スコア値 = 0;
+
+function 体力(val) {
+    if (val !== undefined) 体力値 = val;
+    return 体力値;
+}
+
+function ライフ(val) {
+    if (val !== undefined) ライフ値 = val;
+    return ライフ値;
+}
+
+function スコア(val) {
+    if (val !== undefined) スコア値 = val;
+    return スコア値;
+}
+
+// 画像の読み込み
+const playerImg = new Image();
+playerImg.src = '暁月夢生のスプライト.png';
+
+const bossImg = new Image();
+bossImg.src = '試作品MoS-GG!P+ReAT01FMCのスプライト.png';
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const bgm = document.getElementById('bgm');
+
+let isGameOver = false;
+let gameStarted = false;
+
+// プレイヤー設定
+const player = {
+    x: 400,
+    y: 500,
+    width: 48,
+    height: 48,
+    hitRadius: 4, // 喰らい判定（ドット単位）
+    speed: 4.5
+};
+
+// ボス設定
+const boss = {
+    x: 400,
+    y: 150,
+    width: 64,
+    height: 64,
+    targetX: 400,
+    targetY: 150
+};
+
+// 配列管理
+let playerBullets = [];
+let bossBullets = [];
+
+// キー入力管理
+const keys = {};
+window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+});
+window.addEventListener('keyup', e => {
+    keys[e.code] = false;
+});
+
+// ゲームパッド接続通知
+const gamepadStatusEl = document.getElementById('gamepad-status');
+window.addEventListener('gamepadconnected', (e) => {
+    gamepadStatusEl.textContent = `ゲームパッド: 接続済 (${e.gamepad.id.slice(0, 20)}...)`;
+    gamepadStatusEl.style.color = '#4caf50';
+});
+window.addEventListener('gamepaddisconnected', () => {
+    gamepadStatusEl.textContent = 'ゲームパッド: 未接続';
+    gamepadStatusEl.style.color = '#aaa';
+});
+
+// ゲームパッドの入力状態を取得する関数
+function getGamepadInput() {
+    const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const input = {
+        moveX: 0,
+        moveY: 0,
+        shoot: false
+    };
+
+    for (let i = 0; i < gamepads.length; i++) {
+        const gp = gamepads[i];
+        if (!gp) continue;
+
+        // 左スティック軸 (axes[0]: 左右, axes[1]: 上下)
+        const deadzone = 0.15;
+        if (Math.abs(gp.axes[0]) > deadzone) {
+            input.moveX = gp.axes[0];
+        }
+        if (Math.abs(gp.axes[1]) > deadzone) {
+            input.moveY = gp.axes[1];
+        }
+
+        // 十字キー (D-pad) も矢印キー相当としてサポート
+        if (gp.buttons[12] && gp.buttons[12].pressed) input.moveY = -1; // 上
+        if (gp.buttons[13] && gp.buttons[13].pressed) input.moveY = 1;  // 下
+        if (gp.buttons[14] && gp.buttons[14].pressed) input.moveX = -1; // 左
+        if (gp.buttons[15] && gp.buttons[15].pressed) input.moveX = 1;  // 右
+
+        // Aボタン (Standard Gamepad の buttons[0]) を Shiftキー(発射) に割り当て
+        if (gp.buttons[0] && gp.buttons[0].pressed) {
+            input.shoot = true;
+        }
+
+        // 最初に見つかった有効なコントローラーを使用
+        break;
+    }
+    return input;
+}
+
+// スコア加算タイマー (1秒ごとに+1)
+let scoreInterval = null;
+
+function startScoreTimer() {
+    scoreInterval = setInterval(() => {
+        if (!isGameOver && gameStarted) {
+            スコア(スコア() + 1);
+            document.getElementById('score-val').textContent = スコア();
+        }
+    }, 1000);
+}
+
+// 弾幕パターン管理
+let patternTimer = 0;
+let currentPattern = null;
+let patternState = {};
+
+function selectNextBossAction() {
+    if (isGameOver) return;
+    
+    bossBullets = [];
+    patternTimer = 0;
+    
+    const actions = ['move', 'circlePattern', 'laserPattern', 'swastikaPattern'];
+    const choice = actions[Math.floor(Math.random() * actions.length)];
+    
+    currentPattern = choice;
+
+    if (choice === 'move') {
+        boss.targetX = Math.random() * (canvas.width - 200) + 100;
+        boss.targetY = Math.random() * (canvas.height / 3) + 60;
+        setTimeout(selectNextBossAction, 2000);
+    } else if (choice === 'circlePattern') {
+        patternState = { lastWaveTime: 0 };
+    } else if (choice === 'laserPattern') {
+        patternState = { 
+            baseAngle: Math.atan2(player.y - boss.y, player.x - boss.x) 
+        };
+    } else if (choice === 'swastikaPattern') {
+        patternState = { lastRandomShotTime: 0 };
+    }
+}
+
+// ボス弾幕の更新処理
+function updateBossPatterns(deltaTime) {
+    if (!currentPattern || currentPattern === 'move') return;
+
+    patternTimer += deltaTime;
+
+    if (currentPattern === 'circlePattern') {
+        if (patternTimer < 10) {
+            if (patternTimer - patternState.lastWaveTime >= 0.45) {
+                patternState.lastWaveTime = patternTimer;
+                const count = 14;
+                const offset = (Math.floor(patternTimer / 0.45) % 2) * (Math.PI / count);
+                
+                for (let i = 0; i < count; i++) {
+                    const angle = (Math.PI * 2 / count) * i + offset;
+                    bossBullets.push({
+                        x: boss.x,
+                        y: boss.y,
+                        vx: Math.cos(angle) * 3.2,
+                        vy: Math.sin(angle) * 3.2,
+                        radius: 4.5,
+                        type: 'circle'
+                    });
+                }
+            }
+        } else {
+            bossBullets = [];
+            selectNextBossAction();
+        }
+    } else if (currentPattern === 'laserPattern') {
+        if (patternTimer < 7) {
+            bossBullets = [];
+            const rotation = (patternTimer / 7) * (Math.PI / 3);
+            const laserAngle = patternState.baseAngle + rotation;
+            
+            for (let d = 20; d < 750; d += 18) {
+                bossBullets.push({
+                    x: boss.x + Math.cos(laserAngle) * d,
+                    y: boss.y + Math.sin(laserAngle) * d,
+                    radius: 5,
+                    type: 'laser'
+                });
+            }
+        } else {
+            bossBullets = [];
+            selectNextBossAction();
+        }
+    } else if (currentPattern === 'swastikaPattern') {
+        if (patternTimer < 14) {
+            bossBullets = bossBullets.filter(b => b.type === 'random_circle');
+            const rotation = -(patternTimer / 14) * (Math.PI * 8);
+            
+            for (let arm = 0; arm < 4; arm++) {
+                const armAngle = rotation + (Math.PI / 2) * arm;
+                for (let r = 30; r < 280; r += 24) {
+                    bossBullets.push({
+                        x: boss.x + Math.cos(armAngle) * r,
+                        y: boss.y + Math.sin(armAngle) * r,
+                        radius: 4.5,
+                        type: 'swastika_center'
+                    });
+                }
+            }
+            
+            if (patternTimer - patternState.lastRandomShotTime >= 0.6) {
+                patternState.lastRandomShotTime = patternTimer;
+                const angle = Math.random() * Math.PI * 2;
+                bossBullets.push({
+                    x: boss.x,
+                    y: boss.y,
+                    vx: Math.cos(angle) * 2.2,
+                    vy: Math.sin(angle) * 2.2,
+                    radius: 5,
+                    type: 'random_circle'
+                });
+            }
+        } else {
+            bossBullets = [];
+            selectNextBossAction();
+        }
+    }
+}
+
+let lastShootTime = 0;
+
+// メインゲームループ
+let lastTime = performance.now();
+function gameLoop(now) {
+    if (isGameOver) return;
+
+    const deltaTime = (now - lastTime) / 1000;
+    lastTime = now;
+
+    // 画面クリア
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // ゲームパッド入力の取得
+    const gp = getGamepadInput();
+
+    // --- 自機操作（キーボード + ゲームパッド統合） ---
+    let moveX = gp.moveX;
+    let moveY = gp.moveY;
+
+    if (keys['ArrowUp']) moveY = -1;
+    if (keys['ArrowDown']) moveY = 1;
+    if (keys['ArrowLeft']) moveX = -1;
+    if (keys['ArrowRight']) moveX = 1;
+
+    player.x += moveX * player.speed;
+    player.y += moveY * player.speed;
+
+    // 画面端の移動制限
+    if (player.x < player.width / 2) player.x = player.width / 2;
+    if (player.x > canvas.width - player.width / 2) player.x = canvas.width - player.width / 2;
+    if (player.y < player.height / 2) player.y = player.height / 2;
+    if (player.y > canvas.height - player.height / 2) player.y = canvas.height - player.height / 2;
+
+    // ミサイル発射 (Shiftキー または ゲームパッドAボタン)
+    if (keys['ShiftLeft'] || keys['ShiftRight'] || gp.shoot) {
+        if (now - lastShootTime > 120) {
+            playerBullets.push({
+                x: player.x,
+                y: player.y - 20,
+                speed: 12,
+                width: 6,
+                height: 16
+            });
+            lastShootTime = now;
+        }
+    }
+
+    // --- ボス移動補正 ---
+    boss.x += (boss.targetX - boss.x) * 0.04;
+    boss.y += (boss.targetY - boss.y) * 0.04;
+
+    // --- 弾幕アップデート ---
+    updateBossPatterns(deltaTime);
+
+    // --- 描画処理 ---
+    ctx.drawImage(playerImg, player.x - player.width / 2, player.y - player.height / 2, player.width, player.height);
+
+    ctx.fillStyle = '#ff0000';
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.hitRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.drawImage(bossImg, boss.x - boss.width / 2, boss.y - boss.height / 2, boss.width, boss.height);
+
+    // プレイヤー弾移動・描画
+    ctx.fillStyle = '#ffff00';
+    for (let i = playerBullets.length - 1; i >= 0; i--) {
+        let b = playerBullets[i];
+        b.y -= b.speed;
+        ctx.fillRect(b.x - b.width / 2, b.y - b.height / 2, b.width, b.height);
+
+        if (Math.abs(b.x - boss.x) < boss.width / 2 && Math.abs(b.y - boss.y) < boss.height / 2) {
+            playerBullets.splice(i, 1);
+            ライフ(ライフ() - 2);
+            document.getElementById('life-val').textContent = ライフ();
+
+            if (ライフ() < 0) {
+                triggerGameOver(false);
+                return;
+            }
+            continue;
+        }
+
+        if (b.y < -20) playerBullets.splice(i, 1);
+    }
+
+    // ボス弾移動・描画・当たり判定
+    ctx.fillStyle = '#ff3366';
+    for (let i = bossBullets.length - 1; i >= 0; i--) {
+        let b = bossBullets[i];
+        if (b.vx !== undefined) b.x += b.vx;
+        if (b.vy !== undefined) b.y += b.vy;
+
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        const dist = Math.hypot(b.x - player.x, b.y - player.y);
+        if (dist < b.radius + player.hitRadius) {
+            bossBullets.splice(i, 1);
+            体力(体力() - 1);
+            document.getElementById('hp-val').textContent = 体力();
+
+            if (体力() < 0) {
+                triggerGameOver(true);
+                return;
+            }
+            continue;
+        }
+
+        if (b.vx !== undefined && (b.x < -50 || b.x > canvas.width + 50 || b.y < -50 || b.y > canvas.height + 50)) {
+            bossBullets.splice(i, 1);
+        }
+    }
+
+    // ボス本体と自機の直接接触
+    const bossDist = Math.hypot(boss.x - player.x, boss.y - player.y);
+    if (bossDist < (boss.width / 3) + player.hitRadius) {
+        体力(体力() - 1);
+        document.getElementById('hp-val').textContent = 体力();
+        if (体力() < 0) {
+            triggerGameOver(true);
+            return;
+        }
+    }
+
+    requestAnimationFrame(gameLoop);
+}
+
+// ゲームオーバー処理
+function triggerGameOver(isPlayerDead) {
+    isGameOver = true;
+    clearInterval(scoreInterval);
+    bgm.pause();
+
+    const overlay = document.getElementById('overlay');
+    if (isPlayerDead) {
+        overlay.style.color = 'red';
+        overlay.textContent = 'Game Over';
+    } else {
+        overlay.style.color = 'blue';
+        overlay.textContent = `Score: ${スコア()}\nGame Over`;
+    }
+
+    setTimeout(() => {
+        window.close();
+    }, 5000);
+}
+
+// ゲーム開始処理
+function startGame() {
+    if (gameStarted) return;
+    document.getElementById('start-prompt').style.display = 'none';
+    gameStarted = true;
+    bgm.play().catch(e => console.log("Audio play error: ", e));
+    startScoreTimer();
+    selectNextBossAction();
+    lastTime = performance.now();
+    requestAnimationFrame(gameLoop);
+}
+
+// 画面クリックでの開始
+document.getElementById('start-prompt').addEventListener('click', startGame);
+
+// スタート画面待機中もゲームパッドのAボタンで開始できるように監視
+function waitForGamepadStart() {
+    if (gameStarted) return;
+    const gp = getGamepadInput();
+    if (gp.shoot) {
+        startGame();
+        return;
+    }
+    requestAnimationFrame(waitForGamepadStart);
+}
+requestAnimationFrame(waitForGamepadStart);
+</script>
+
+</body>
+</html>
